@@ -1,17 +1,45 @@
-import { getImageData } from './parser/parse.js';
+import * as parser from './parser/parse.js';
 
 const url = 'https://www.pinterest.com/pin/11399805458250037/';
-const data = await getImageData(url);
-console.log(data);
-const imgUrl = data.data.v3GetPinQueryv2.data.images_orig.url;
-const imgName = imgUrl.split('/').pop();
+const settings = {
+  proxyType: 'none',
+  proxyHost: '',
+  proxyPort: '',
+  proxyUsername: '',
+  proxyPassword: '',
+};
 
-var files = [{ req: { url: imgUrl }, name: imgName }];
-console.log(data.data.v3GetPinQueryv2.data.videos);
-if (data.data.v3GetPinQueryv2.data.videos) {
-  const videoUrl = data.data.v3GetPinQueryv2.data.videos.videoList.v720P.url;
-  const videoName = videoUrl.split('/').pop();
-  files.push({ req: { url: videoUrl }, name: videoName });
+const pinId = parser.extractPinId(url);
+if (!pinId) {
+  throw new Error('Invalid Pinterest URL. Could not extract pin ID.');
+}
+
+const data = await parser.getPinData(url, settings);
+const pinData = data.data.v3GetPinQueryv2.data;
+const files = [];
+
+if (pinData.videos) {
+  const bestVideo = parser.getBestVideo(pinData.videos);
+  if (bestVideo) {
+    const videoName = bestVideo.url.split('/').pop().split('?')[0] || `pinterest_${pinId}.mp4`;
+    files.push({
+      name: videoName,
+      req: { url: bestVideo.url },
+    });
+  }
+}
+
+if (pinData.images_orig?.url) {
+  const imgUrl = pinData.images_orig.url;
+  const imgName = imgUrl.split('/').pop().split('?')[0] || `pinterest_${pinId}.jpg`;
+  files.push({
+    name: imgName,
+    req: { url: imgUrl },
+  });
+}
+
+if (files.length === 0) {
+  throw new Error('No downloadable media found in this pin.');
 }
 
 console.log(files);
