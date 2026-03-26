@@ -1,22 +1,63 @@
 {
-  "name": "gopeed-extention-demo",
-  "author": "",
-  "title": "gopeed extention demo title",
-  "description": "gopeed extention demo description",
-  "icon": "",
+  "name": "gopeed-extension-pinterest",
+  "author": "muzzii255",
+  "title": "Pinterest Downloader",
+  "description": "Download Pinterest images and videos.",
+  "icon": "./icons/pinterest.png",
   "version": "1.0.0",
-  "homepage": "",
+  "homepage": "https://github.com/muzzii255/gopeed-extension-pinterest",
   "repository": {
-    "url": ""
+    "url": "https://github.com/muzzii255/gopeed-extension-pinterest"
   },
   "scripts": [
     {
       "event": "onResolve",
       "match": {
-        "urls": ["*://github.com/*"]
+        "urls": ["*://pinterest.com/pin/*", "*://www.pinterest.com/pin/*", "*://pin.it/*"]
       },
       "entry": "dist/index.js"
     }
   ],
-  "settings": []
+  "settings": [
+    {
+      "name": "proxyType",
+      "title": "Proxy Type",
+      "description": "Select proxy protocol (none, http, or socks5)",
+      "type": "string",
+      "value": "none",
+      "options": [
+        { "label": "None", "value": "none" },
+        { "label": "HTTP", "value": "http" },
+        { "label": "SOCKS5", "value": "socks5" }
+      ]
+    },
+    {
+      "name": "proxyHost",
+      "title": "Proxy Host",
+      "description": "Proxy server hostname or IP address",
+      "type": "string",
+      "value": ""
+    },
+    {
+      "name": "proxyPort",
+      "title": "Proxy Port",
+      "description": "Proxy server port number",
+      "type": "string",
+      "value": ""
+    },
+    {
+      "name": "proxyUsername",
+      "title": "Proxy Username",
+      "description": "Username for proxy authentication (optional)",
+      "type": "string",
+      "value": ""
+    },
+    {
+      "name": "proxyPassword",
+      "title": "Proxy Password",
+      "description": "Password for proxy authentication (optional)",
+      "type": "string",
+      "value": ""
+    }
+  ]
 }

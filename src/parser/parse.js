@@ -1,4 +1,4 @@
-const headers = {
+const PINTEREST_HEADERS = {
   Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
   'Accept-Language': 'en-US,en;q=0.8',
   'Cache-Control': 'no-cache',
@@ -20,9 +20,62 @@ const headers = {
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
 };
 
-async function getQueryHash(url) {
-  const resp = await fetch(url, { headers });
-  if (!resp.ok) throw new Error(`Request failed: ${resp.status}`);
+function buildProxyUrl(settings) {
+  if (!settings) return null;
+  const { proxyType, proxyHost, proxyPort, proxyUsername, proxyPassword } = settings;
+
+  if (!proxyType || proxyType === 'none' || !proxyHost || !proxyPort) {
+    return null;
+  }
+
+  const scheme = proxyType === 'socks5' ? 'socks5' : 'http';
+  let proxyUrl = `${scheme}://`;
+
+  if (proxyUsername && proxyPassword) {
+    proxyUrl += `${encodeURIComponent(proxyUsername)}:${encodeURIComponent(proxyPassword)}@`;
+  }
+
+  proxyUrl += `${proxyHost}:${proxyPort}`;
+  return proxyUrl;
+}
+
+function getFetchOptions(settings, customHeaders) {
+  const options = {
+    headers: customHeaders || PINTEREST_HEADERS,
+  };
+
+  const proxyUrl = buildProxyUrl(settings);
+  if (proxyUrl) {
+    options.proxy = proxyUrl;
+  }
+
+  return options;
+}
+
+function extractPinId(url) {
+  const patterns = [/pinterest\.com\/pin\/([0-9]+)/, /pin\.it\/([A-Za-z0-9]+)/];
+
+  for (const pattern of patterns) {
+    const match = url.match(pattern);
+    if (match) {
+      return match[1];
+    }
+  }
+
+  const urlParts = url.split('/').filter((x) => x !== '');
+  return urlParts[urlParts.length - 1];
+}
+
+async function getQueryHash(url, settings) {
+  const fetchOptions = getFetchOptions(settings);
+  const resp = await fetch(url, fetchOptions);
+
+  if (resp.status === 429) {
+    throw new Error('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
+  }
+  if (!resp.ok) {
+    throw new Error(`Request failed: ${resp.status}`);
+  }
 
   const html = await resp.text();
 
@@ -79,8 +132,8 @@ async function getQueryHash(url) {
   return { csrfToken, pinID, queryHash };
 }
 
-async function getImageData(url) {
-  const { csrfToken, pinID, queryHash } = await getQueryHash(url);
+async function getPinData(url, settings) {
+  const { csrfToken, pinID, queryHash } = await getQueryHash(url, settings);
 
   const graphqlHeaders = {
     Accept: 'application/json',
@@ -123,16 +176,50 @@ async function getImageData(url) {
     },
   };
 
-  const resp = await fetch('https://www.pinterest.com/_/graphql/', {
-    method: 'POST',
-    headers: graphqlHeaders,
-    body: JSON.stringify(payload),
-  });
+  const fetchOptions = getFetchOptions(settings, graphqlHeaders);
+  fetchOptions.method = 'POST';
+  fetchOptions.body = JSON.stringify(payload);
 
-  if (!resp.ok) throw new Error(`GraphQL request failed: ${resp.status}`);
+  const resp = await fetch('https://www.pinterest.com/_/graphql/', fetchOptions);
+
+  if (resp.status === 429) {
+    throw new Error('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
+  }
+  if (!resp.ok) {
+    throw new Error(`GraphQL request failed: ${resp.status}`);
+  }
 
   const data = await resp.json();
+
+  if (!data?.data?.v3GetPinQueryv2?.data) {
+    throw new Error('Invalid response from Pinterest API. The pin may not exist or the API structure has changed.');
+  }
+
   return data;
 }
 
-export { getImageData };
+function getBestVideo(videos) {
+  if (!videos?.videoList) return null;
+
+  const videoList = videos.videoList;
+  const qualities = ['v720P', 'v480P', 'v360P', 'v240P'];
+
+  for (const quality of qualities) {
+    if (videoList[quality]?.url) {
+      return videoList[quality];
+    }
+  }
+
+  const availableVideos = Object.values(videoList).filter((v) => v?.url);
+  if (availableVideos.length > 0) {
+    return availableVideos.reduce((best, current) => {
+      const bestHeight = best.height || 0;
+      const currentHeight = current.height || 0;
+      return currentHeight > bestHeight ? current : best;
+    });
+  }
+
+  return null;
+}
+
+export { getPinData, extractPinId, getBestVideo };

@@ -1,8 +1,8 @@
 {
-  "name": "gopeed-extention-demo",
+  "name": "gopeed-extension-pinterest",
   "version": "1.0.0",
   "private": true,
-  "description": "",
+  "description": "Download Pinterest images and videos",
   "main": "index.js",
   "type": "module",
   "scripts": {
