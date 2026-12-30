@@ -9,13 +9,11 @@ const settings = {
   proxyPassword: '',
 };
 
-const pinId = parser.extractPinId(url);
-if (!pinId) {
-  throw new Error('Invalid Pinterest URL. Could not extract pin ID.');
+if (!parser.extractPinId(url)) {
+  throw parser.userError('Invalid Pinterest URL. Could not extract pin ID.');
 }
 
-const data = await parser.getPinData(url, settings);
-const pinData = data.data.v3GetPinQueryv2.data;
+const { pinID: pinId, pinData } = await parser.getPinData(url, settings);
 const files = [];
 
 if (pinData.videos) {
@@ -39,7 +37,7 @@ if (pinData.images_orig?.url) {
 }
 
 if (files.length === 0) {
-  throw new Error('No downloadable media found in this pin.');
+  throw parser.userError('No downloadable media found in this pin.');
 }
 
 console.log(files);

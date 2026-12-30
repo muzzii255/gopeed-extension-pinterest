@@ -4,7 +4,7 @@
   "title": "Pinterest Downloader",
   "description": "Download Pinterest images and videos.",
   "icon": "./icons/pinterest.png",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "homepage": "https://github.com/muzzii255/gopeed-extension-pinterest",
   "repository": {
     "url": "https://github.com/muzzii255/gopeed-extension-pinterest"

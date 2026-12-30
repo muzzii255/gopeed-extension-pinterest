@@ -52,35 +52,91 @@ function getFetchOptions(settings, customHeaders) {
   return options;
 }
 
-function extractPinId(url) {
-  const patterns = [/pinterest\.com\/pin\/([0-9]+)/, /pin\.it\/([A-Za-z0-9]+)/];
-
-  for (const pattern of patterns) {
-    const match = url.match(pattern);
-    if (match) {
-      return match[1];
-    }
-  }
-
-  const urlParts = url.split('/').filter((x) => x !== '');
-  return urlParts[urlParts.length - 1];
+// Gopeed only shows MessageError to the user; any other error is swallowed and
+// Gopeed falls back to downloading the page itself as an HTML file.
+function userError(message) {
+  return typeof MessageError === 'function' ? new MessageError(message) : new Error(message);
 }
 
-async function getQueryHash(url, settings) {
-  const fetchOptions = getFetchOptions(settings);
-  const resp = await fetch(url, fetchOptions);
+// Handles /pin/123/, /pin/some-title--123/ and trailing query strings.
+const PIN_URL_PATTERN = /pinterest\.[a-z.]+\/pin\/(?:[^/?#]*--)?([0-9]+)/;
 
+function extractPinId(url) {
+  const pinMatch = url.match(PIN_URL_PATTERN);
+  if (pinMatch) return pinMatch[1];
+
+  const shortMatch = url.match(/pin\.it\/([A-Za-z0-9]+)/);
+  if (shortMatch) return shortMatch[1];
+
+  return null;
+}
+
+// Collects window.__PWS_RELAY_REGISTER_*_REQUEST__("<encoded request>"[, response]) calls.
+function parseRelayCalls(html, kind) {
+  const prefix = `window.__PWS_RELAY_REGISTER_${kind}_REQUEST__("`;
+  const calls = [];
+  const parts = html.split(prefix);
+  for (let i = 1; i < parts.length; i++) {
+    const part = parts[i];
+    const keyEnd = part.indexOf('"');
+    if (keyEnd === -1) continue;
+    let request;
+    try {
+      request = JSON.parse(decodeURIComponent(part.substring(0, keyEnd)));
+    } catch (e) {
+      continue;
+    }
+    let response = null;
+    if (kind === 'COMPLETED') {
+      const scriptEnd = part.indexOf('</script>');
+      const rest = part.substring(keyEnd + 1, scriptEnd === -1 ? part.length : scriptEnd);
+      const bodyStart = rest.indexOf('{');
+      const bodyEnd = rest.lastIndexOf(')');
+      if (bodyStart === -1 || bodyEnd === -1) continue;
+      try {
+        response = JSON.parse(rest.substring(bodyStart, bodyEnd));
+      } catch (e) {
+        continue;
+      }
+    }
+    calls.push({ request, response });
+  }
+  return calls;
+}
+
+function hasMedia(pinData) {
+  return Boolean(pinData?.images_orig?.url || pinData?.videos?.videoList);
+}
+
+function checkPinResponse(resp) {
   if (resp.status === 429) {
-    throw new Error('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
+    throw userError('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
   }
   if (!resp.ok) {
-    throw new Error(`Request failed: ${resp.status}`);
+    throw userError(`Pinterest request failed with status ${resp.status}`);
   }
+}
 
+// pin.it short links redirect to /pin/<id>/sent/?invite_code=..., a share page
+// that usually has no pin data, so only use the redirect to learn the pin ID.
+async function resolvePinId(url, settings) {
+  const direct = url.match(PIN_URL_PATTERN);
+  if (direct) return direct[1];
+
+  const resp = await fetch(url, getFetchOptions(settings));
+  checkPinResponse(resp);
+  await resp.text();
+  const redirected = (resp.url || '').match(PIN_URL_PATTERN);
+  if (!redirected) {
+    throw userError('Could not find the pin ID for this Pinterest link.');
+  }
+  return redirected[1];
+}
+
+async function fetchPinPage(pinID, settings) {
+  const resp = await fetch(`https://www.pinterest.com/pin/${pinID}/`, getFetchOptions(settings));
+  checkPinResponse(resp);
   const html = await resp.text();
-
-  const urlParts = url.split('/').filter((x) => x !== '');
-  const pinID = urlParts[urlParts.length - 1];
 
   let csrfToken = '';
   const setCookie = resp.headers.get('set-cookie') || '';
@@ -88,52 +144,55 @@ async function getQueryHash(url, settings) {
   if (cookieMatch) {
     csrfToken = cookieMatch[1];
   }
-
   if (!csrfToken) {
     const htmlMatch = html.match(/csrftoken["\s:=]+([a-f0-9]{32})/);
     if (htmlMatch) csrfToken = htmlMatch[1];
   }
 
-  let queryHash = '';
-  const scriptRegex = /<script[^>]*>([\s\S]*?)<\/script>/gi;
-  let match;
-  while ((match = scriptRegex.exec(html)) !== null) {
-    const content = match[1];
-    if (
-      content.includes('queryID') &&
-      content.includes(pinID) &&
-      content.includes('__PWS_RELAY_REGISTER_PENDING_REQUEST__')
-    ) {
-      const calls = content.split('window.__PWS_RELAY_REGISTER_PENDING_REQUEST__("');
-      for (let i = 1; i < calls.length; i++) {
-        let raw = calls[i];
-        const endIdx = raw.indexOf('");');
-        if (endIdx !== -1) {
-          raw = raw.substring(0, endIdx);
-        }
-        raw = decodeURIComponent(raw);
-        try {
-          const query = JSON.parse(raw);
-          if (query.variables && 'isUnauth' in query.variables) {
-            queryHash = query.queryID;
-            break;
-          }
-        } catch (e) {
-          continue;
-        }
-      }
-      if (queryHash) break;
-    }
-  }
-
-  if (!queryHash) throw new Error('Could not find queryHash');
-  if (!csrfToken) throw new Error('Could not find csrfToken');
-
-  return { csrfToken, pinID, queryHash };
+  return { html, csrfToken };
 }
 
-async function getPinData(url, settings) {
-  const { csrfToken, pinID, queryHash } = await getQueryHash(url, settings);
+// Pinterest serves two page variants for the same pin. One embeds the GraphQL
+// pin query responses as completed relay requests...
+function findPinDataInRelay(html, pinID) {
+  const candidates = parseRelayCalls(html, 'COMPLETED')
+    .filter(({ request }) => request?.variables?.pinId === pinID)
+    .map(({ response }) => response?.data?.v3GetPinQueryv2?.data)
+    .filter(hasMedia);
+  return candidates.find((d) => d.videos?.videoList) || candidates[0] || null;
+}
+
+// ...the other embeds the pin in the redux state, in the REST API shape
+// (images.orig, videos.video_list.V_720P), which is mapped to the GraphQL shape.
+function findPinDataInInitialProps(html, pinID) {
+  const match = html.match(/<script[^>]*id="__PWS_INITIAL_PROPS__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!match) return null;
+  let props;
+  try {
+    props = JSON.parse(match[1]);
+  } catch (e) {
+    return null;
+  }
+  const pin = props?.initialReduxState?.pins?.[pinID];
+  if (!pin) return null;
+
+  const videoList = {};
+  for (const [key, video] of Object.entries(pin.videos?.video_list || {})) {
+    videoList[key.replace(/^V_/, 'v')] = video;
+  }
+  const pinData = {
+    images_orig: pin.images?.orig?.url ? { url: pin.images.orig.url } : null,
+    videos: Object.keys(videoList).length > 0 ? { videoList } : null,
+  };
+  return hasMedia(pinData) ? pinData : null;
+}
+
+async function queryPinData(html, pinID, csrfToken, settings) {
+  const pending = parseRelayCalls(html, 'PENDING').find(
+    ({ request }) => request?.queryID && request.variables?.pinId === pinID && 'isUnauth' in request.variables
+  );
+  if (!pending) throw userError('Could not find the pin query on the Pinterest page.');
+  if (!csrfToken) throw userError('Could not find the Pinterest csrf token.');
 
   const graphqlHeaders = {
     Accept: 'application/json',
@@ -165,15 +224,10 @@ async function getPinData(url, settings) {
     'X-Pinterest-Source-Url': `/pin/${pinID}/`,
   };
 
+  // Send the variables the page itself uses: the query rejects any other set.
   const payload = {
-    queryHash: queryHash,
-    variables: {
-      pinId: pinID,
-      isAuth: false,
-      isDesktop: true,
-      shouldPrefetchStoryPinFragment: false,
-      isUnauth: true,
-    },
+    queryHash: pending.request.queryID,
+    variables: pending.request.variables,
   };
 
   const fetchOptions = getFetchOptions(settings, graphqlHeaders);
@@ -183,19 +237,30 @@ async function getPinData(url, settings) {
   const resp = await fetch('https://www.pinterest.com/_/graphql/', fetchOptions);
 
   if (resp.status === 429) {
-    throw new Error('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
+    throw userError('Rate limited (429). Pinterest API is being flaky - please try again in a few seconds.');
   }
   if (!resp.ok) {
-    throw new Error(`GraphQL request failed: ${resp.status}`);
+    throw userError(`Pinterest GraphQL request failed with status ${resp.status}`);
   }
 
   const data = await resp.json();
+  return data?.data?.v3GetPinQueryv2?.data || null;
+}
 
-  if (!data?.data?.v3GetPinQueryv2?.data) {
-    throw new Error('Invalid response from Pinterest API. The pin may not exist or the API structure has changed.');
+async function getPinData(url, settings) {
+  const pinID = await resolvePinId(url, settings);
+  const { html, csrfToken } = await fetchPinPage(pinID, settings);
+
+  const pinData =
+    findPinDataInRelay(html, pinID) ||
+    findPinDataInInitialProps(html, pinID) ||
+    (await queryPinData(html, pinID, csrfToken, settings));
+
+  if (!hasMedia(pinData)) {
+    throw userError('No media found for this pin. The pin may not exist or the Pinterest page has changed.');
   }
 
-  return data;
+  return { pinID, pinData };
 }
 
 function getBestVideo(videos) {
@@ -222,4 +287,4 @@ function getBestVideo(videos) {
   return null;
 }
 
-export { getPinData, extractPinId, getBestVideo };
+export { getPinData, extractPinId, getBestVideo, userError };
